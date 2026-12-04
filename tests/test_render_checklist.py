@@ -229,6 +229,42 @@ class ChecklistTests(unittest.TestCase):
             self.assertNotEqual(run.returncode, 0)
             self.assertFalse(out.exists())
 
+    def test_render_api_cannot_skip_validation(self):
+        data = fixture()
+        data["paragraphs"] = [p for p in data["paragraphs"] if not p["text"].startswith("3.1 ")]
+        with self.assertRaisesRegex(ValueError, "3\\.[12]"):
+            renderer.render(data)
+
+    def test_verify_accepts_export_and_rejects_edited_or_freeform_docx(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            good = root / "good.docx"
+            good.write_bytes(renderer.render(fixture()))
+            run = subprocess.run([sys.executable, str(SCRIPT), "--verify", str(good)],
+                                 capture_output=True, text=True, encoding="utf-8", env=SUBPROCESS_ENV)
+            self.assertEqual(run.returncode, 0, run.stderr)
+
+            freeform = root / "freeform.docx"
+            freeform.write_bytes(renderer._render([
+                {"kind": "title", "text": "多肽企业公开资料知识库清单"},
+                {"kind": "blue", "text": renderer.BLUE_INTRO},
+                {"kind": "heading", "text": "1. 公司与品牌 (Company and Brand)"},
+                {"kind": "label", "text": "双站归属"},
+                {"kind": "text", "text": "请确认每个域名的运营主体。"},
+            ]))
+            run = subprocess.run([sys.executable, str(SCRIPT), "--verify", str(freeform)],
+                                 capture_output=True, text=True, encoding="utf-8", env=SUBPROCESS_ENV)
+            self.assertNotEqual(run.returncode, 0)
+            self.assertIn("检查未通过", run.stderr)
+
+    def test_style_warnings_research_leak(self):
+        for text, expected in (("截图已确认的产品，请核对其中文展示名。", True),
+                               ("公开索引列有客户数，请确认应下架的数字。", True),
+                               ("请提供产品用途、适用对象及储存条件。", False)):
+            with self.subTest(text=text):
+                joined = "\n".join(renderer.style_warnings([{"kind": "text", "text": text}]))
+                self.assertEqual("研究记录" in joined, expected)
+
     def test_style_warnings_fixture_has_no_style_warnings(self):
         paragraphs = renderer.validate(fixture())
         joined = "\n".join(renderer.style_warnings(paragraphs))
@@ -294,7 +330,7 @@ class ChecklistTests(unittest.TestCase):
 
     def test_render_uses_word_heading_levels(self):
         paragraphs = renderer.validate(fixture())
-        with zipfile.ZipFile(io.BytesIO(renderer.render(paragraphs))) as z:
+        with zipfile.ZipFile(io.BytesIO(renderer.render(fixture()))) as z:
             xml = ET.fromstring(z.read("word/document.xml"))
         ns = {"w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main"}
         w = "{%s}" % ns["w"]
@@ -338,7 +374,7 @@ class ChecklistTests(unittest.TestCase):
 
     def test_styles_xml_defines_word_heading_styles(self):
         paragraphs = renderer.validate(fixture())
-        with zipfile.ZipFile(io.BytesIO(renderer.render(paragraphs))) as z:
+        with zipfile.ZipFile(io.BytesIO(renderer.render(fixture()))) as z:
             styles_xml = ET.fromstring(z.read("word/styles.xml"))
         ns = {"w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main"}
         w = "{%s}" % ns["w"]
@@ -424,7 +460,7 @@ class ChecklistTests(unittest.TestCase):
 
     def test_render_list_items_use_word_numbering(self):
         paragraphs = renderer.validate(fixture())
-        with zipfile.ZipFile(io.BytesIO(renderer.render(paragraphs))) as z:
+        with zipfile.ZipFile(io.BytesIO(renderer.render(fixture()))) as z:
             xml = ET.fromstring(z.read("word/document.xml"))
             numbering = ET.fromstring(z.read("word/numbering.xml"))
             content_types = ET.fromstring(z.read("[Content_Types].xml"))
