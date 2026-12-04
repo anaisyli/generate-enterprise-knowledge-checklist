@@ -39,8 +39,10 @@
 
 ```powershell
 python scripts\render_checklist.py ".\稿件.json" ".\行业知识库清单.docx"
+python scripts\render_checklist.py --verify ".\行业知识库清单.docx"
 ```
 
+`--verify` 用于检查最终交付的 Word（包括修改后重新导出的版本）是否仍符合模板结构。
 脚本发现结构不合规会报错、不创建 Word；输出文件已存在时不会覆盖。运行成功只代表程序检查通过，不代表事实、翻译和公司名已被验证。仅本地生成 Word；脚本不会抓取官网。阅读官网需要使用运行 Skill 的 AI 工具自身的网络/浏览器能力。
 
 命令中的相对路径以当前工作目录为准；请在放有稿件的工作目录执行，并根据需要调整脚本的相对位置。

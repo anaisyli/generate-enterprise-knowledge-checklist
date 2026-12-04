@@ -6,6 +6,7 @@ import io
 import json
 import re
 import sys
+import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
 from xml.sax.saxutils import escape
@@ -28,6 +29,8 @@ SMALL_WORDS = {"a", "an", "and", "as", "at", "but", "by", "for", "from", "in",
                "into", "of", "on", "or", "per", "the", "to", "via", "vs",
                "with", "without"}
 LIST_NUMBER = re.compile(r"^\s*(?:\d+[.、)）]|[（(]\d+[)）])")
+RESEARCH_LEAK = re.compile(r"截图|官网索引|公开索引|索引显示|官网显示|下架|域名|双站|核对.{0,30}(?:中文名|展示名|名称)")
+W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 
 
 def _strings(value, name):
@@ -211,6 +214,12 @@ def style_warnings(paragraphs):
     if bad_titles:
         warnings.append("警告：以下标题英文未使用 Title Case：\n"
                         + "\n".join(f"  - {text}" for text in bad_titles))
+    leaks = [p["text"] for p in paragraphs
+             if p["kind"] in {"label", "text", "list"} and RESEARCH_LEAK.search(p["text"])]
+    if leaks:
+        warnings.append("警告：以下段落像研究记录或网站整改要求（截图、官网索引、域名、下架、核对名称等），"
+                        "不应出现在客户版；请改写为“请提供……”的资料收集要求：\n"
+                        + "\n".join(f"  - {text}" for text in leaks))
     return warnings
 
 
@@ -241,7 +250,53 @@ def _paragraph(p):
     return f'<w:p>{ppr}<w:r>{rpr}<w:t xml:space="preserve">{escape(text)}</w:t></w:r></w:p>'
 
 
-def render(paragraphs):
+def render(data):
+    """Validate the full manuscript, then build DOCX bytes; never skips validation."""
+    return _render(validate(data))
+
+
+def read_docx(path):
+    """Rebuild a manuscript from a DOCX so an exported or edited file can be re-validated."""
+    w = "{%s}" % W_NS
+    with zipfile.ZipFile(path) as z:
+        root = ET.fromstring(z.read("word/document.xml"))
+    paragraphs = []
+    for p in root.iter(w + "p"):
+        text = "".join(t.text or "" for t in p.iter(w + "t")).strip()
+        if not text:
+            continue
+        style = p.find(f"{w}pPr/{w}pStyle")
+        style = style.get(w + "val") if style is not None else ""
+        level = re.fullmatch(r"(?i)heading\s*(\d)", style)
+        if p.find(f"{w}pPr/{w}numPr") is not None:
+            kind = "list"
+        elif level:
+            kind = "title" if level.group(1) == "1" else "heading"
+        elif any(c.get(w + "val", "").upper() == "0000FF" for c in p.iter(w + "color")):
+            kind = "blue"
+        elif any(s.get(w + "val") == "Strong" for s in p.iter(w + "rStyle")) or p.find(f".//{w}rPr/{w}b") is not None:
+            kind = "label"
+        else:
+            kind = "text"
+        paragraphs.append({"kind": kind, "text": text})
+    categories, subs = [], []
+    for p in paragraphs:
+        if p["kind"] != "heading":
+            continue
+        match = HEADING.fullmatch(p["text"])
+        if not match:
+            continue
+        parts = match.group(1).split(".")
+        if len(parts) == 2 and parts[0] == "2":
+            categories.append(re.sub(r"^产品大类\d+：", "", match.group(2)))
+        elif len(parts) == 3 and parts[:2] == ["2", "1"]:
+            subs.append(match.group(2))
+    return {"product_categories": categories or ["（缺少产品大类）"],
+            "first_category_subcategories": subs or ["（缺少第一大类小类）"],
+            "paragraphs": paragraphs}
+
+
+def _render(paragraphs):
     ns = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
     document = (f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
                 f'<w:document {ns}><w:body>'
@@ -315,16 +370,33 @@ def render(paragraphs):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("input", type=Path, help="UTF-8 JSON 稿件")
-    parser.add_argument("output", type=Path, help="新建 DOCX 文件")
+    parser.add_argument("input", type=Path, help="UTF-8 JSON 稿件；配合 --verify 时为待检查的 DOCX")
+    parser.add_argument("output", type=Path, nargs="?", help="新建 DOCX 文件")
+    parser.add_argument("--verify", action="store_true",
+                        help="只检查已有 DOCX（含导出后人工或 AI 修改过的版本）的结构，不生成文件")
     args = parser.parse_args(argv)
+    if args.verify:
+        try:
+            if args.output is not None:
+                raise ValueError("--verify 只接受一个 DOCX 路径。")
+            paragraphs = validate(read_docx(args.input))
+        except (OSError, ValueError, KeyError, zipfile.BadZipFile, ET.ParseError) as exc:
+            print(f"检查未通过：{exc}", file=sys.stderr)
+            return 1
+        print(f"结构检查通过：{args.input}")
+        print(f"近似字数（中文字符 + 英文单词，含标题和提示）：{word_count(paragraphs)}")
+        for warning in style_warnings(paragraphs):
+            print(warning)
+        return 0
+    if args.output is None:
+        parser.error("需要输出 DOCX 路径。")
     try:
         if args.output.suffix.lower() != ".docx":
             raise ValueError("输出文件必须使用 .docx 后缀。")
         with args.input.open(encoding="utf-8-sig") as f:
             data = json.load(f)
         paragraphs = validate(data)
-        document = render(paragraphs)
+        document = _render(paragraphs)
         with args.output.open("xb") as f:
             f.write(document)
     except (OSError, ValueError, json.JSONDecodeError) as exc:
