@@ -104,7 +104,8 @@ class ChecklistTests(unittest.TestCase):
             with self.subTest(path=name):
                 for phrase in ("INCI", "SDS", "不推断人体使用", "过度流程化", "模板残留",
                                "任意行业", "非受监管行业", "重叠", "如实际开展相关业务",
-                               "不得删除", "序列号", "商业目录", "证据来源", "内部规划"):
+                               "不得删除", "序列号", "商业目录", "证据来源", "内部规划",
+                               "中文 (English)", "筛选页顺序", "分工"):
                     self.assertIn(phrase, docs[name])
 
     def test_limit_to_five_and_handle_fewer(self):
@@ -425,6 +426,37 @@ class ChecklistTests(unittest.TestCase):
             {"name": "材质", "keywords": ["材质"], "condition": ""}]}
         with self.assertRaisesRegex(ValueError, "condition"):
             renderer.validate(bad)
+
+    def test_bilingual_title_format(self):
+        for text in ("2.1.1 Sorter (分拣机)", "2.1.1 Circular Sorter", "2.1.1 分拣机",
+                     "2.1.1 分拣机 (高效分拣)"):
+            data = fixture()
+            data["first_category_subcategories"][0] = text[6:]
+            next(p for p in data["paragraphs"] if p["text"].startswith("2.1.1 "))["text"] = text
+            with self.subTest(text=text), self.assertRaisesRegex(ValueError, "中文 \\(English\\)"):
+                renderer.validate(data)
+        for name in ("XJ-200", "IP65 线形灯 (IP65 Linear Lights)"):
+            data = fixture()
+            data["first_category_subcategories"][0] = name
+            next(p for p in data["paragraphs"] if p["text"].startswith("2.1.1 "))["text"] = f"2.1.1 {name}"
+            with self.subTest(name=name):
+                renderer.validate(data)
+        data = fixture()
+        data["paragraphs"][next(i for i, p in enumerate(data["paragraphs"])
+                                if p["kind"] == "label")]["text"] = "Product Overview (产品概述)："
+        with self.assertRaisesRegex(ValueError, "中文 \\(English\\)"):
+            renderer.validate(data)
+
+    def test_profile_field_repeated_across_labels(self):
+        for domain, (subs, profile, texts) in self.DOMAINS.items():
+            with self.subTest(domain=domain):
+                keyword = profile["required_fields"][0]["keywords"][0]
+                repeated = list(texts)
+                repeated[3] += f"请再次列出{keyword}。"
+                data = self.domain_fixture(subs, profile, {subs[0]: repeated})
+                joined = "\n".join(renderer.profile_warnings(data, renderer.validate(data)))
+                self.assertIn("出现在多个产品要点", joined)
+                self.assertIn(profile["required_fields"][0]["name"], joined)
 
     def test_style_warnings_system_wording(self):
         for count, expected in ((3, False), (4, True)):

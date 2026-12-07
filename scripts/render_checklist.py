@@ -22,6 +22,9 @@ PRODUCT_LABELS = (
     "产品规格参数 (Product Specifications)：",
 )
 HEADING = re.compile(r"^(\d+(?:\.\d+)*)(?:\.\s+|\s+)(\S.*)$")
+CJK = re.compile(r"[\u3400-\u9fff]")
+BILINGUAL = re.compile(r"(?P<zh>.*[\u3400-\u9fff].*?)\s*\((?P<en>[^()\u3400-\u9fff]*[A-Za-z][^()\u3400-\u9fff]*)\)")
+PURE_MODEL = re.compile(r"(?=[^()]*\d)[A-Za-z0-9][A-Za-z0-9 ._/+\-]*")
 INVALID_XML = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff\ud800-\udfff]")
 RESTRICTION = re.compile(r"不提交|无需提交|不提供|无需提供|脱敏|公开授权|获准公开|批准公开|获授权")
 MAX_RESTRICTION_PARAGRAPHS = 6
@@ -49,6 +52,14 @@ def _strings(value, name):
     return value
 
 
+def _check_bilingual(name, original):
+    """Titles must be “中文 (English)”; a pure model number (digits, no brackets, no Chinese) is exempt."""
+    if PURE_MODEL.fullmatch(name):
+        return
+    if not BILINGUAL.fullmatch(name):
+        raise ValueError(f"标题须为“中文 (English)”格式（中文译名在前，括号内为英文原名）：{original}")
+
+
 def validate(data):
     if not isinstance(data, dict):
         raise ValueError("JSON 顶层必须是对象。")
@@ -65,6 +76,8 @@ def validate(data):
             raise ValueError(f"第 {i + 1} 段的 text 必须为非空且首尾无空白的字符串。")
         if INVALID_XML.search(text) or "\n" in text or "\r" in text:
             raise ValueError(f"第 {i + 1} 段包含 XML 无效字符或换行，请拆成独立段落。")
+        if p["kind"] == "label":
+            _check_bilingual(re.sub(r"[：:]$", "", text), text)
         if p["kind"] == "list" and LIST_NUMBER.match(text):
             raise ValueError("编号列表项不要手写编号。")
     if paragraphs[0]["kind"] != "title" or sum(p["kind"] == "title" for p in paragraphs) != 1:
@@ -90,6 +103,7 @@ def validate(data):
         if parts[-1] != last_child.get(parent, 0) + 1:
             raise ValueError(f"标题 {match.group(1)} 的编号不连续。")
         last_child[parent] = parts[-1]
+        _check_bilingual(match.group(2), p["text"])
         headings[parts] = (i, match.group(2))
         current = parts
     for number in [(1,), (2,), (3,), (4,), (5,), (6,), (7,),
@@ -244,6 +258,22 @@ def profile_warnings(data, paragraphs):
         if missing:
             warnings.append(f"警告：小类“{name}”未覆盖知识画像中的必收字段：" + "；".join(missing)
                             + "。请在产品要点中实际收集这些资料，不要只堆砌关键词。")
+        sections, label = {}, None
+        for p in paragraphs[start + 1:end]:
+            if p["kind"] == "label":
+                label = p["text"]
+            elif p["kind"] == "text" and label:
+                sections[label] = sections.get(label, "") + p["text"]
+        repeated = []
+        for f in profile["required_fields"]:
+            hits = [re.sub(r"\s*\(.*$", "", lab) for lab, body in sections.items()
+                    if _has_keyword(body, f["keywords"])]
+            if len(hits) > 1:
+                repeated.append(f"{f['name']}（{'、'.join(hits)}）")
+        if repeated:
+            warnings.append(f"警告：小类“{name}”中同一必收字段出现在多个产品要点：" + "；".join(repeated)
+                            + "。请按分工只在一个要点中收集（概述放身份，特性放性能/质量/鉴别，"
+                            "应用场景放用途与边界，规格参数放规格/形态/包装/使用与储运条件），确需关联时简短引用。")
     return warnings
 
 
