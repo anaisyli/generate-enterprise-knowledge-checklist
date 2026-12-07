@@ -88,6 +88,22 @@ class ChecklistTests(unittest.TestCase):
                 self.assertNotRegex(text, r"https?://|www\.")
                 self.assertNotRegex(text, r"(?i)(?:[A-Z]:\\|\\\\[^\\\s]+\\[^\\\s]+)")
 
+    def test_documentation_keeps_key_rules_without_template_residue(self):
+        skill_root = SCRIPT.parents[1]
+        docs = {path.name: path.read_text(encoding="utf-8") for path in (
+            skill_root / "README.md", skill_root / "SKILL.md",
+            skill_root / "references" / "workflow.md")}
+        for name, text in docs.items():
+            with self.subTest(path=name):
+                for phrase in ("403", "Cloudflare", "尝试绕过", "截图", "HTML", "PDF",
+                               "复制", "商业目录分类", "核心知识字段"):
+                    self.assertIn(phrase, text)
+                self.assertNotIn("技术参数与接口资料", text)
+        for name in ("SKILL.md", "workflow.md"):
+            with self.subTest(path=name):
+                for phrase in ("INCI", "SDS", "不推断人体功效", "过度流程化", "模板残留"):
+                    self.assertIn(phrase, docs[name])
+
     def test_limit_to_five_and_handle_fewer(self):
         for count in (1, 5, 6):
             with self.subTest(count=count):
@@ -272,6 +288,41 @@ class ChecklistTests(unittest.TestCase):
         self.assertNotIn("超过 6000", joined)
         self.assertNotIn("限制性表述", joined)
         self.assertNotIn("Title Case", joined)
+        self.assertNotIn("模板残留", joined)
+        self.assertNotIn("COA、批号", joined)
+        self.assertNotIn("文件或证书查询", joined)
+
+    def test_style_warnings_template_residue(self):
+        intro = [{"kind": "text", "text": "不提交密码、访问凭证等秘密信息。"},
+                 {"kind": "heading", "text": "7. 其他相关文件 (Other Documents)"}]
+        self.assertNotIn("模板残留", "\n".join(renderer.style_warnings(intro)))
+        for text, expected in (("请提供技术参数与接口资料，不提交源代码或访问凭证。", True),
+                               ("请提供数据接口说明及通信协议。", True),
+                               ("请提供原料药（API）的纯度、HPLC 检测方法及储存条件。", False)):
+            with self.subTest(text=text):
+                paragraphs = intro + [{"kind": "text", "text": text}]
+                joined = "\n".join(renderer.style_warnings(paragraphs))
+                self.assertEqual("模板残留" in joined, expected)
+
+    def test_style_warnings_quality_trace_repetition(self):
+        for count, expected in ((5, False), (6, True)):
+            with self.subTest(count=count):
+                paragraphs = [{"kind": "text", "text": f"第{i}项请提供COA及批号示例。"}
+                              for i in range(count)]
+                joined = "\n".join(renderer.style_warnings(paragraphs))
+                self.assertEqual("COA、批号" in joined, expected)
+
+    def test_style_warnings_faq_file_queries(self):
+        base = ["产品纯度如何检测？", "冻干粉如何储存？", "COA 中的纯度代表什么？",
+                "如何获取SDS？", "最小起订量是多少？", "是否支持定制序列？", "售后如何处理？"]
+        for extra, expected in ((None, False), ("批号查询方式是什么？", True)):
+            questions = list(base)
+            if extra:
+                questions[0] = extra
+            with self.subTest(extra=extra):
+                joined = "\n".join(renderer.style_warnings(
+                    [{"kind": "list", "text": q} for q in questions]))
+                self.assertEqual("文件或证书查询" in joined, expected)
 
     def test_style_warnings_title_case(self):
         bad = [

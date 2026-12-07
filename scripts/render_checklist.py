@@ -30,6 +30,11 @@ SMALL_WORDS = {"a", "an", "and", "as", "at", "but", "by", "for", "from", "in",
                "with", "without"}
 LIST_NUMBER = re.compile(r"^\s*(?:\d+[.、)）]|[（(]\d+[)）])")
 RESEARCH_LEAK = re.compile(r"截图|官网索引|公开索引|索引显示|官网显示|下架|域名|双站|核对.{0,30}(?:中文名|展示名|名称)")
+TEMPLATE_RESIDUE = re.compile(r"源代码|源码|访问凭证|软件接口|数据接口|接口资料")
+QUALITY_TRACE = re.compile(r"(?<![A-Za-z])(?i:COA)(?![A-Za-z])|分析证书|批号|批次|标签|追溯")
+MAX_QUALITY_TRACE_PARAGRAPHS = 5
+FAQ_FILE_QUERY = re.compile(r"(?<![A-Za-z])(?i:COA|M?SDS)(?![A-Za-z])|证书|报告|文件|批号|下载|索取|获取|查询")
+MAX_FAQ_FILE_QUERIES = 2
 W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 
 
@@ -205,7 +210,7 @@ def style_warnings(paragraphs):
     if restricted > MAX_RESTRICTION_PARAGRAPHS:
         warnings.append(
             f"警告：{restricted} 个正文段落包含限制性表述（上限 {MAX_RESTRICTION_PARAGRAPHS}）；"
-            "公开资料边界应集中在开头说明及案例、技术接口、认证等必要位置，其余段落只写需要提供的资料。")
+            "公开资料边界应集中在开头说明及案例、认证等必要位置，其余段落只写需要提供的资料。")
     bad_titles = []
     for p in paragraphs:
         if p["kind"] in {"heading", "label"} and _title_case_violation(p["text"]):
@@ -220,6 +225,25 @@ def style_warnings(paragraphs):
         warnings.append("警告：以下段落像研究记录或网站整改要求（截图、官网索引、域名、下架、核对名称等），"
                         "不应出现在客户版；请改写为“请提供……”的资料收集要求：\n"
                         + "\n".join(f"  - {text}" for text in leaks))
+    body_start = next((i for i, p in enumerate(paragraphs) if p["kind"] == "heading"), 0)
+    residue = [p["text"] for p in paragraphs[body_start:]
+               if p["kind"] in {"label", "text", "list"} and TEMPLATE_RESIDUE.search(p["text"])]
+    if residue:
+        warnings.append("警告：以下段落提到源代码、访问凭证或软件/数据接口；仅当行业确实涉及软件、控制系统或数据接口时保留，"
+                        "否则是其他行业模板残留，请删除或改写为本行业资料：\n"
+                        + "\n".join(f"  - {text}" for text in residue))
+    trace = sum(1 for p in paragraphs
+                if p["kind"] in {"text", "list"} and QUALITY_TRACE.search(p["text"]))
+    if trace > MAX_QUALITY_TRACE_PARAGRAPHS:
+        warnings.append(
+            f"警告：{trace} 个正文段落提到 COA、批号、标签或追溯（上限 {MAX_QUALITY_TRACE_PARAGRAPHS}）；"
+            "请集中放在认证与资质、质量能力及第 7 章质量/追溯条目，产品、方案、案例、趋势和 FAQ 改为收集产品与行业知识。")
+    faq_files = [p["text"] for p in paragraphs
+                 if p["kind"] == "list" and FAQ_FILE_QUERY.search(p["text"])]
+    if len(faq_files) > MAX_FAQ_FILE_QUERIES:
+        warnings.append(
+            f"警告：第 6 章有 {len(faq_files)} 个示例问题围绕文件或证书查询（上限 {MAX_FAQ_FILE_QUERIES}）；"
+            "请改为覆盖产品基础知识、术语、质量文件含义、用途限制、选型或采购及售后。")
     return warnings
 
 
