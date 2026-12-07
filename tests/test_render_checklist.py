@@ -39,7 +39,7 @@ def fixture(sub_count=6):
         heading(f"2.1.{i} {sub}")
         for label in renderer.PRODUCT_LABELS:
             add("label", label)
-            add("text", "请提供相关资料。")
+            add("text", "请提供产品资料。")
     add("blue", renderer.BLUE_FIRST)
     for i, category in enumerate(categories[1:], 2):
         heading(f"2.{i} 产品大类{i}：{category}")
@@ -96,12 +96,14 @@ class ChecklistTests(unittest.TestCase):
         for name, text in docs.items():
             with self.subTest(path=name):
                 for phrase in ("403", "Cloudflare", "尝试绕过", "截图", "HTML", "PDF",
-                               "复制", "商业目录分类", "核心知识字段"):
+                               "复制", "商业目录分类", "行业知识画像",
+                               "knowledge_profile", "系统化词语"):
                     self.assertIn(phrase, text)
                 self.assertNotIn("技术参数与接口资料", text)
         for name in ("SKILL.md", "workflow.md"):
             with self.subTest(path=name):
-                for phrase in ("INCI", "SDS", "不推断人体功效", "过度流程化", "模板残留"):
+                for phrase in ("INCI", "SDS", "不推断人体使用", "过度流程化", "模板残留",
+                               "任意行业", "非受监管行业", "重叠"):
                     self.assertIn(phrase, docs[name])
 
     def test_limit_to_five_and_handle_fewer(self):
@@ -291,6 +293,102 @@ class ChecklistTests(unittest.TestCase):
         self.assertNotIn("模板残留", joined)
         self.assertNotIn("COA、批号", joined)
         self.assertNotIn("文件或证书查询", joined)
+        self.assertNotIn("系统化措辞", joined)
+
+    def domain_fixture(self, subs, profile, texts):
+        """Build a valid manuscript for any industry: subcategory -> four product texts."""
+        data = fixture(len(subs))
+        data["first_category_subcategories"] = list(subs)
+        data["knowledge_profile"] = profile
+        paragraphs = data["paragraphs"]
+        for n, sub in enumerate(subs, 1):
+            i = next(i for i, p in enumerate(paragraphs) if p["text"].startswith(f"2.1.{n} "))
+            paragraphs[i]["text"] = f"2.1.{n} {sub}"
+            bodies = [j for j in range(i + 1, i + 9) if paragraphs[j]["kind"] == "text"]
+            for j, body in zip(bodies, texts[sub]):
+                paragraphs[j]["text"] = body
+        return data
+
+    DOMAINS = {
+        "peptide": (
+            ["冻干多肽 (Lyophilized Peptides)"],
+            {"required_fields": [
+                {"name": "产品身份", "keywords": ["序列", "CAS"]},
+                {"name": "质量指标与检测方法", "keywords": ["纯度", "HPLC"]},
+                {"name": "储存条件", "keywords": ["储存"]}],
+             "subcategory_focus": {"冻干多肽 (Lyophilized Peptides)": ["冻干"]}},
+            ["请提供序列、CAS 号、分子式和分子量。", "请说明纯度及 HPLC/MS 检测方法。",
+             "请说明用途声明及适用范围。", "请提供冻干粉形态、溶解性、储存条件和包装规格。"]),
+        "machinery": (
+            ["双列角接触轴承 (Double Row Angular Contact Bearings)"],
+            {"required_fields": [
+                {"name": "材料与结构", "keywords": ["材质", "Material"]},
+                {"name": "性能指标", "keywords": ["额定载荷", "转速"]},
+                {"name": "使用条件", "keywords": ["润滑", "工作温度"]}],
+             "subcategory_focus": {"双列角接触轴承 (Double Row Angular Contact Bearings)": ["双列", "接触角"]}},
+            ["请提供材质、结构和接触角。", "请说明额定载荷、极限转速及寿命试验。",
+             "请说明适用设备和工况。", "请提供尺寸公差、润滑方式及工作温度。"]),
+        "lighting": (
+            ["IP65 线形灯 (IP65 Linear Lights)"],
+            {"required_fields": [
+                {"name": "光学参数", "keywords": ["光通量", "色温"]},
+                {"name": "认证与测试", "keywords": ["认证", "测试报告"]}],
+             "subcategory_focus": {"IP65 线形灯 (IP65 Linear Lights)": ["IP65", "防护等级"]}},
+            ["请介绍光源、驱动和散热结构。", "请说明光通量、光效、色温和显色指数。",
+             "请说明安装方式和适用空间。", "请提供防护等级、适用认证及测试报告。"]),
+    }
+
+    def test_profile_coverage_is_generic_across_domains(self):
+        for domain, (subs, profile, texts) in self.DOMAINS.items():
+            with self.subTest(domain=domain):
+                data = self.domain_fixture(subs, profile, {subs[0]: texts})
+                paragraphs = renderer.validate(data)
+                self.assertEqual(renderer.profile_warnings(data, paragraphs), [])
+
+                missing = copy.deepcopy(data)
+                field = profile["required_fields"][0]
+                for p in (p for p in missing["paragraphs"] if p["kind"] == "text"):
+                    for k in field["keywords"]:
+                        p["text"] = p["text"].replace(k, "资料")
+                    for k in profile["subcategory_focus"][subs[0]]:
+                        p["text"] = p["text"].replace(k, "产品")
+                joined = "\n".join(renderer.profile_warnings(missing, renderer.validate(missing)))
+                self.assertIn(field["name"], joined)
+                self.assertIn("分类名所指属性", joined)
+
+    def test_profile_missing_or_malformed(self):
+        data = fixture()
+        joined = "\n".join(renderer.profile_warnings(data, renderer.validate(data)))
+        self.assertIn("未提供 knowledge_profile", joined)
+        for profile, message in (
+            ({"required_fields": []}, "非空数组"),
+            ({"required_fields": [{"name": "材质"}]}, "name 和 keywords"),
+            ({"required_fields": [{"name": "材质", "keywords": ["材质"]}],
+              "subcategory_focus": {"小类6 (Type 6)": ["结构"]}}, "不是已展开的小类"),
+            ({"fields": []}, "required_fields"),
+        ):
+            bad = fixture()
+            bad["knowledge_profile"] = profile
+            with self.subTest(profile=profile), self.assertRaisesRegex(ValueError, message):
+                renderer.validate(bad)
+
+    def test_export_prints_profile_warnings(self):
+        data = fixture()
+        data["knowledge_profile"] = {"required_fields": [{"name": "使用条件", "keywords": ["工作温度"]}]}
+        with tempfile.TemporaryDirectory() as tmp:
+            source, out = Path(tmp) / "input.json", Path(tmp) / "result.docx"
+            source.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+            run = subprocess.run([sys.executable, str(SCRIPT), str(source), str(out)],
+                                 capture_output=True, text=True, encoding="utf-8", env=SUBPROCESS_ENV)
+            self.assertEqual(run.returncode, 0, run.stderr)
+            self.assertIn("未覆盖知识画像中的必收字段：使用条件", run.stdout)
+
+    def test_style_warnings_system_wording(self):
+        for count, expected in ((3, False), (4, True)):
+            with self.subTest(count=count):
+                paragraphs = [{"kind": "text", "text": "请提供该条目的资料。"}] * count
+                joined = "\n".join(renderer.style_warnings(paragraphs))
+                self.assertEqual("系统化措辞" in joined, expected)
 
     def test_style_warnings_template_residue(self):
         intro = [{"kind": "text", "text": "不提交密码、访问凭证等秘密信息。"},

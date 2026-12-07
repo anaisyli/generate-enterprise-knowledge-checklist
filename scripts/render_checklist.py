@@ -35,6 +35,7 @@ QUALITY_TRACE = re.compile(r"(?<![A-Za-z])(?i:COA)(?![A-Za-z])|分析证书|批�
 MAX_QUALITY_TRACE_PARAGRAPHS = 5
 FAQ_FILE_QUERY = re.compile(r"(?<![A-Za-z])(?i:COA|M?SDS)(?![A-Za-z])|证书|报告|文件|批号|下载|索取|获取|查询")
 MAX_FAQ_FILE_QUERIES = 2
+SYSTEM_WORD_LIMITS = {"条目": 3, "正式用途": 3, "适用时": 3, "相关": 12}
 W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 
 
@@ -173,7 +174,75 @@ def validate(data):
     if (len(chapter_lists) != 7
             or chapter_lists != list(range(chapter_lists[0], chapter_lists[0] + 7))):
         raise ValueError("第 6 章须包含 7 个连续的示例问题编号列表。")
+    _knowledge_profile(data, expected_subs)
     return paragraphs
+
+
+def _knowledge_profile(data, expanded):
+    """Return the validated industry-agnostic knowledge profile, or None when absent."""
+    profile = data.get("knowledge_profile")
+    if profile is None:
+        return None
+    if (not isinstance(profile, dict) or "required_fields" not in profile
+            or set(profile) - {"required_fields", "subcategory_focus"}):
+        raise ValueError("knowledge_profile 必须是对象，含 required_fields 及可选的 subcategory_focus。")
+    fields = profile["required_fields"]
+    if not isinstance(fields, list) or not fields:
+        raise ValueError("knowledge_profile.required_fields 必须是非空数组。")
+    names = []
+    for field in fields:
+        if (not isinstance(field, dict) or set(field) != {"name", "keywords"}
+                or not isinstance(field["name"], str) or not field["name"].strip()):
+            raise ValueError("required_fields 每项必须只含非空 name 和 keywords。")
+        _strings(field["keywords"], f"字段“{field['name']}”的 keywords")
+        names.append(field["name"])
+    if len(set(names)) != len(names):
+        raise ValueError("required_fields 中有重复字段名。")
+    focus = profile.get("subcategory_focus", {})
+    if not isinstance(focus, dict):
+        raise ValueError("knowledge_profile.subcategory_focus 必须是对象。")
+    for name, keywords in focus.items():
+        if name not in expanded:
+            raise ValueError(f"subcategory_focus 中的“{name}”不是已展开的小类。")
+        _strings(keywords, f"小类“{name}”的 subcategory_focus")
+    return {"required_fields": fields, "subcategory_focus": focus}
+
+
+def _has_keyword(text, keywords):
+    lowered = text.lower()
+    return any(k.lower() in lowered for k in keywords)
+
+
+def profile_warnings(data, paragraphs):
+    """Warn when expanded subcategories do not collect the profile's required fields."""
+    expanded = data["first_category_subcategories"][:5]
+    profile = _knowledge_profile(data, expanded)
+    if profile is None:
+        return ["警告：稿件未提供 knowledge_profile；请先按当前行业建立知识画像和必收字段，"
+                "确认每个展开小类都收集了相关产品与行业知识。"]
+    starts = {}
+    for i, p in enumerate(paragraphs):
+        match = HEADING.fullmatch(p["text"]) if p["kind"] == "heading" else None
+        if match and match.group(1).startswith("2.1.") and match.group(1).count(".") == 2:
+            starts[match.group(2)] = i
+    warnings = []
+    for name in expanded:
+        start = starts.get(name)
+        if start is None:
+            continue
+        end = next((i for i in range(start + 1, len(paragraphs))
+                    if paragraphs[i]["kind"] == "heading"), len(paragraphs))
+        block = "\n".join(p["text"] for p in paragraphs[start + 1:end]
+                          if p["kind"] in {"label", "text"})
+        missing = [f["name"] for f in profile["required_fields"]
+                   if not _has_keyword(block, f["keywords"])]
+        focus = profile["subcategory_focus"].get(name)
+        if focus and not _has_keyword(block, focus):
+            missing.append("分类名所指属性（" + "、".join(focus) + "）")
+        if missing:
+            warnings.append(f"警告：小类“{name}”未覆盖知识画像中的必收字段：" + "；".join(missing)
+                            + "。请在产品要点中实际收集这些资料，不要只堆砌关键词。")
+    return warnings
 
 
 def word_count(paragraphs):
@@ -244,6 +313,12 @@ def style_warnings(paragraphs):
         warnings.append(
             f"警告：第 6 章有 {len(faq_files)} 个示例问题围绕文件或证书查询（上限 {MAX_FAQ_FILE_QUERIES}）；"
             "请改为覆盖产品基础知识、术语、质量文件含义、用途限制、选型或采购及售后。")
+    body = "\n".join(p["text"] for p in paragraphs if p["kind"] in {"text", "list"})
+    overused = [f"“{word}” {body.count(word)} 次（上限 {limit}）"
+                for word, limit in SYSTEM_WORD_LIMITS.items() if body.count(word) > limit]
+    if overused:
+        warnings.append("警告：系统化措辞重复过多：" + "；".join(overused)
+                        + "。请改用自然、简洁、客户能理解的说法，术语保持专业准确。")
     return warnings
 
 
@@ -429,7 +504,7 @@ def main(argv=None):
     count = word_count(paragraphs)
     print(f"已生成：{args.output}")
     print(f"近似字数（中文字符 + 英文单词，含标题和提示）：{count}")
-    for warning in style_warnings(paragraphs):
+    for warning in style_warnings(paragraphs) + profile_warnings(data, paragraphs):
         print(warning)
     print("请人工复核行业准确性、英文、公司名、蓝色提示及页面排版。")
     return 0
