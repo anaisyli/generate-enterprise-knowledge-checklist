@@ -103,7 +103,8 @@ class ChecklistTests(unittest.TestCase):
         for name in ("SKILL.md", "workflow.md"):
             with self.subTest(path=name):
                 for phrase in ("INCI", "SDS", "不推断人体使用", "过度流程化", "模板残留",
-                               "任意行业", "非受监管行业", "重叠"):
+                               "任意行业", "非受监管行业", "重叠", "如实际开展相关业务",
+                               "不得删除", "序列号", "商业目录", "证据来源", "内部规划"):
                     self.assertIn(phrase, docs[name])
 
     def test_limit_to_five_and_handle_fewer(self):
@@ -382,6 +383,48 @@ class ChecklistTests(unittest.TestCase):
                                  capture_output=True, text=True, encoding="utf-8", env=SUBPROCESS_ENV)
             self.assertEqual(run.returncode, 0, run.stderr)
             self.assertIn("未覆盖知识画像中的必收字段：使用条件", run.stdout)
+
+    def test_structure_warnings_opening_product_note_and_trends(self):
+        data = fixture()
+        joined = "\n".join(renderer.structure_warnings(renderer.validate(data)))
+        for expected in ("开头统一说明缺少", "商业目录说明", "5.1 趋势要点", "5.2 趋势要点"):
+            self.assertIn(expected, joined)
+
+        paragraphs = data["paragraphs"]
+        paragraphs.insert(2, {"kind": "text", "text": (
+            "数据请注明对应产品或规格、单位、检测方法和测试条件；涉及批次、序列号或版本的结果请注明对应编号。")})
+        i = next(i for i, p in enumerate(paragraphs) if p["text"].startswith("2. "))
+        paragraphs.insert(i + 1, {"kind": "text", "text": (
+            "官网分类为商业目录，产品如属于多个类别，请说明对应关系、实际类别、供应形态和用途。")})
+        for number in ("5.1 ", "5.2 "):
+            i = next(i for i, p in enumerate(paragraphs) if p["text"].startswith(number))
+            paragraphs.insert(i + 1, {"kind": "text", "text": (
+                "请说明近年的主要变化、证据来源、时间和适用范围。")})
+        self.assertEqual(renderer.structure_warnings(renderer.validate(data)), [])
+
+        batch_only = copy.deepcopy(data)
+        batch_only["paragraphs"][2]["text"] = "数据请注明对应产品、单位、检测方法、测试条件和批次。"
+        joined = "\n".join(renderer.structure_warnings(renderer.validate(batch_only)))
+        self.assertIn("可追溯编号", joined)
+
+    def test_profile_condition_fields_are_kept(self):
+        for domain, (subs, profile, texts) in self.DOMAINS.items():
+            with self.subTest(domain=domain):
+                profile = copy.deepcopy(profile)
+                profile["required_fields"].append(
+                    {"name": "产品开发能力", "keywords": ["定制开发"], "condition": "如适用"})
+                data = self.domain_fixture(subs, profile, {subs[0]: texts})
+                joined = "\n".join(renderer.profile_warnings(data, renderer.validate(data)))
+                self.assertIn("产品开发能力（如适用）", joined)
+                block = next(p for p in data["paragraphs"]
+                             if p["kind"] == "text" and p["text"] == texts[0])
+                block["text"] += "如适用，请说明定制开发能力。"
+                self.assertEqual(renderer.profile_warnings(data, renderer.validate(data)), [])
+        bad = fixture()
+        bad["knowledge_profile"] = {"required_fields": [
+            {"name": "材质", "keywords": ["材质"], "condition": ""}]}
+        with self.assertRaisesRegex(ValueError, "condition"):
+            renderer.validate(bad)
 
     def test_style_warnings_system_wording(self):
         for count, expected in ((3, False), (4, True)):

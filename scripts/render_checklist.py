@@ -191,9 +191,10 @@ def _knowledge_profile(data, expanded):
         raise ValueError("knowledge_profile.required_fields 必须是非空数组。")
     names = []
     for field in fields:
-        if (not isinstance(field, dict) or set(field) != {"name", "keywords"}
-                or not isinstance(field["name"], str) or not field["name"].strip()):
-            raise ValueError("required_fields 每项必须只含非空 name 和 keywords。")
+        if (not isinstance(field, dict) or not {"name", "keywords"} <= set(field) <= {"name", "keywords", "condition"}
+                or not isinstance(field["name"], str) or not field["name"].strip()
+                or not isinstance(field.get("condition", "x"), str) or not field.get("condition", "x").strip()):
+            raise ValueError("required_fields 每项必须含非空 name 和 keywords，可选非空 condition。")
         _strings(field["keywords"], f"字段“{field['name']}”的 keywords")
         names.append(field["name"])
     if len(set(names)) != len(names):
@@ -234,7 +235,8 @@ def profile_warnings(data, paragraphs):
                     if paragraphs[i]["kind"] == "heading"), len(paragraphs))
         block = "\n".join(p["text"] for p in paragraphs[start + 1:end]
                           if p["kind"] in {"label", "text"})
-        missing = [f["name"] for f in profile["required_fields"]
+        missing = [f["name"] + (f"（{f['condition']}）" if "condition" in f else "")
+                   for f in profile["required_fields"]
                    if not _has_keyword(block, f["keywords"])]
         focus = profile["subcategory_focus"].get(name)
         if focus and not _has_keyword(block, focus):
@@ -319,6 +321,52 @@ def style_warnings(paragraphs):
     if overused:
         warnings.append("警告：系统化措辞重复过多：" + "；".join(overused)
                         + "。请改用自然、简洁、客户能理解的说法，术语保持专业准确。")
+    return warnings
+
+
+def _section_text(paragraphs, start_prefix, stop):
+    """Text/list bodies after the heading starting with start_prefix until stop(heading text) is true."""
+    start = next((i for i, p in enumerate(paragraphs)
+                  if p["kind"] == "heading" and p["text"].startswith(start_prefix)), None)
+    if start is None:
+        return None
+    out = []
+    for p in paragraphs[start + 1:]:
+        if p["kind"] == "heading" and stop(p["text"]):
+            break
+        if p["kind"] in {"text", "list"}:
+            out.append(p["text"])
+    return "\n".join(out)
+
+
+def structure_warnings(paragraphs):
+    """Check generic, industry-agnostic instructions in the opening, product chapter and trends."""
+    warnings = []
+    first_heading = next((i for i, p in enumerate(paragraphs) if p["kind"] == "heading"), len(paragraphs))
+    intro = "\n".join(p["text"] for p in paragraphs[:first_heading] if p["kind"] == "text")
+    gaps = [name for name, pattern in (
+        ("对应产品或规格", r"产品|规格|型号"), ("单位", r"单位"),
+        ("检测方法", r"检测方法|测试方法|试验方法"), ("测试条件", r"测试条件|试验条件|检测条件"),
+        ("可追溯编号（批次、序列号、版本等）", r"编号|序列号|版本"),
+    ) if not re.search(pattern, intro)]
+    if gaps:
+        warnings.append("警告：开头统一说明缺少：" + "、".join(gaps)
+                        + "；请要求数据注明对应产品或规格、单位、检测方法和测试条件，"
+                        "涉及批次、序列号、版本等可追溯单元的结果注明对应编号。")
+    chapter2 = _section_text(paragraphs, "2. ", lambda text: True)
+    if chapter2 is not None and not re.search(r"商业", chapter2):
+        warnings.append("警告：第 2 章标题后缺少商业目录说明；请说明官网分类为商业目录，不一定代表科学、技术或法规分类，"
+                        "产品如属于多个类别请说明对应关系、实际类别、供应形态和用途。")
+    for number in ("5.1 ", "5.2 "):
+        trend = _section_text(paragraphs, number, lambda text: True)
+        if trend is None:
+            continue
+        missing = [name for name, pattern in (("近年变化", r"近年|近几年|最近|变化"),
+                                              ("证据来源", r"来源|依据|出处"))
+                   if not re.search(pattern, trend)]
+        if missing:
+            warnings.append(f"警告：{number.strip()} 趋势要点未询问" + "、".join(missing)
+                            + "；请询问近年的变化、证据来源、时间和适用范围，而不只是基础概念。")
     return warnings
 
 
@@ -484,7 +532,7 @@ def main(argv=None):
             return 1
         print(f"结构检查通过：{args.input}")
         print(f"近似字数（中文字符 + 英文单词，含标题和提示）：{word_count(paragraphs)}")
-        for warning in style_warnings(paragraphs):
+        for warning in style_warnings(paragraphs) + structure_warnings(paragraphs):
             print(warning)
         return 0
     if args.output is None:
@@ -504,7 +552,8 @@ def main(argv=None):
     count = word_count(paragraphs)
     print(f"已生成：{args.output}")
     print(f"近似字数（中文字符 + 英文单词，含标题和提示）：{count}")
-    for warning in style_warnings(paragraphs) + profile_warnings(data, paragraphs):
+    for warning in (style_warnings(paragraphs) + structure_warnings(paragraphs)
+                    + profile_warnings(data, paragraphs)):
         print(warning)
     print("请人工复核行业准确性、英文、公司名、蓝色提示及页面排版。")
     return 0
